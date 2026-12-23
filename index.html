@@ -50,6 +50,7 @@
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
         import { getDatabase, ref, onValue, set } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+        import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 
         const firebaseConfig = {
             apiKey: "AIzaSyADvgY4kOydK8b7k_yQ7ZIpz-1Zyoh9S04",
@@ -62,7 +63,7 @@
             measurementId: "G-CV8X2VQ003"
         };
 
-        const app = initializeApp(firebaseConfig);
+        const app = initializeApp(firebaseConfig, "kippenmanager");
         const db = getDatabase(app);
         const dbRef = ref(db, 'kippenmanager');
 
@@ -75,7 +76,8 @@
         window.redoStates = [];
         window.eiChartInstance = null;
 
-        onValue(dbRef, (snapshot) => {
+        function startData() {
+        watchSecure(dbRef, (snapshot) => {
             const data = snapshot.val();
             if (data) {
                 window.state = {
@@ -90,8 +92,11 @@
             }
         });
 
+        }
+
         window.syncToCloud = function() {
-            set(dbRef, window.state);
+            if (!dataReady || auth.currentUser?.uid !== permittedUid) return;
+            set(dbRef, window.state).catch(() => alert('Opslaan mislukt. Controleer verbinding en toegang.'));
         }
 
         window.saveState = function() {
@@ -259,6 +264,17 @@
             window.syncToCloud(); window.renderAll();
         }
 
+        const safeText = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+        document.getElementById('kippenLijst').addEventListener('click', event => {
+            const button = event.target.closest('button[data-kip-action]');
+            if (!button || !dataReady) return;
+            const kip = window.state.kippen.find(k => String(k.id) === button.dataset.kipId);
+            if (!kip) return;
+            if (button.dataset.kipAction === 'edit') window.openEditModal(kip.id);
+            if (button.dataset.kipAction === 'hen') window.converteerKip(kip.id, 'Hen');
+            if (button.dataset.kipAction === 'haan') window.converteerKip(kip.id, 'Haan');
+            if (button.dataset.kipAction === 'delete') window.verwijderKip(kip.id, kip.type);
+        });
         window.renderAll = function() {
             const isDark = document.documentElement.classList.contains('dark');
 
@@ -266,14 +282,14 @@
             const kipDiv = document.getElementById('kippenLijst');
             if (window.state.kippen.length === 0) kipDiv.innerHTML = "<p class='text-stone-500 italic'>Nog geen kippen. Voeg er hieronder toe!</p>";
             else kipDiv.innerHTML = window.state.kippen.map(k => {
-                const label = `${k.naam ? `<b>${k.naam}</b>` : `Onbenoemde ${k.type}`} ${k.kleur ? `(${k.kleur})` : ''}`;
+                const label = `${k.naam ? `<b>${safeText(k.naam)}</b>` : `Onbenoemde ${safeText(k.type)}`} ${k.kleur ? `(${safeText(k.kleur)})` : ''}`;
                 return `
                 <div class="flex justify-between items-center p-2 bg-stone-50 border rounded text-sm mb-2">
-                    <div><span class="mr-2">${label}</span><span class="text-stone-500 block text-xs">${k.type} - ${window.berekenLeeftijd(k.geboorteDatum)}</span></div>
+                    <div><span class="mr-2">${label}</span><span class="text-stone-500 block text-xs">${safeText(k.type)} - ${window.berekenLeeftijd(k.geboorteDatum)}</span></div>
                     <div class="flex gap-1 flex-wrap justify-end w-1/2">
-                        <button onclick="window.openEditModal('${k.id}')" class="btn-secondary">Wijzig</button>
-                        ${k.type === 'Kuiken' ? `<button onclick="window.converteerKip('${k.id}', 'Hen')" class="btn-secondary">Hen</button><button onclick="window.converteerKip('${k.id}', 'Haan')" class="btn-secondary">Haan</button>` : ''}
-                        <button onclick="window.verwijderKip('${k.id}', '${k.type}')" class="btn-danger">X</button>
+                        <button data-kip-action="edit" data-kip-id="${safeText(k.id)}" class="btn-secondary">Wijzig</button>
+                        ${k.type === 'Kuiken' ? `<button data-kip-action="hen" data-kip-id="${safeText(k.id)}" class="btn-secondary">Hen</button><button data-kip-action="haan" data-kip-id="${safeText(k.id)}" class="btn-secondary">Haan</button>` : ''}
+                        <button data-kip-action="delete" data-kip-id="${safeText(k.id)}" class="btn-danger">X</button>
                     </div>
                 </div>`;
             }).join('');
@@ -282,7 +298,7 @@
             const eiDiv = document.getElementById('eierenLijst');
             if (window.state.eieren.length === 0) eiDiv.innerHTML = "<p class='text-stone-500 italic'>Nog geen eieren gelogd.</p>";
             else eiDiv.innerHTML = `<h3 class="font-semibold text-stone-600 mb-2">Laatste 10 ingaves:</h3>` + 
-                window.state.eieren.slice(0, 10).map(e => `<div class="flex justify-between border-b pb-1"><span>${e.datum}</span><span class="font-bold ${isDark ? 'text-lime-500' : 'text-lime-700'}">${e.aantal} stuks</span></div>`).join('');
+                window.state.eieren.slice(0, 10).map(e => `<div class="flex justify-between border-b pb-1"><span>${safeText(e.datum)}</span><span class="font-bold ${isDark ? 'text-lime-500' : 'text-lime-700'}">${safeText(e.aantal)} stuks</span></div>`).join('');
 
             // Financiën renderen
             const finDiv = document.getElementById('finLijst');
@@ -291,7 +307,7 @@
                 let tIn = 0; let tUit = 0;
                 const html = window.state.financien.slice(0, 10).map(f => {
                     const kleur = f.type === 'Inkomst' ? (isDark ? 'text-green-400' : 'text-green-600') : (isDark ? 'text-red-400' : 'text-red-600');
-                    return `<div class="border-b pb-1 mb-1"><div class="flex justify-between"><span class="font-semibold">${f.datum} - ${f.categorie}</span><span class="font-bold ${kleur}">${f.type==='Inkomst'?'+':'-'} €${f.bedrag.toFixed(2)}</span></div>${f.beschrijving ? `<div class="text-xs text-stone-500 italic">${f.beschrijving}</div>` : ''}</div>`;
+                    return `<div class="border-b pb-1 mb-1"><div class="flex justify-between"><span class="font-semibold">${safeText(f.datum)} - ${safeText(f.categorie)}</span><span class="font-bold ${kleur}">${f.type==='Inkomst'?'+':'-'} €${f.bedrag.toFixed(2)}</span></div>${f.beschrijving ? `<div class="text-xs text-stone-500 italic">${safeText(f.beschrijving)}</div>` : ''}</div>`;
                 }).join('');
                 window.state.financien.forEach(f => { if(f.type === 'Inkomst') tIn += f.bedrag; else tUit += f.bedrag; });
                 const balansKleur = tIn - tUit >= 0 ? (isDark ? 'text-green-400' : 'text-green-700') : (isDark ? 'text-red-400' : 'text-red-700');
@@ -302,10 +318,10 @@
             const statsContainer = document.getElementById('finStatsContainer');
             if(window.state.financien.length === 0) statsContainer.innerHTML = "<p class='text-stone-500 italic'>Nog geen financiële data om te analyseren.</p>";
             else {
-                let jaarStats = {};
+                let jaarStats = Object.create(null);
                 window.state.financien.forEach(f => {
                     const jaar = f.datum.substring(0, 4);
-                    if(!jaarStats[jaar]) jaarStats[jaar] = {};
+                    if(!jaarStats[jaar]) jaarStats[jaar] = Object.create(null);
                     if(!jaarStats[jaar][f.categorie]) jaarStats[jaar][f.categorie] = { type: f.type, totaal: 0 };
                     jaarStats[jaar][f.categorie].totaal += f.bedrag;
                 });
@@ -317,11 +333,11 @@
                     const jBalans = jIn - jUit;
                     const jBalansKleur = jBalans >= 0 ? (isDark ? 'text-green-400' : 'text-green-700') : (isDark ? 'text-red-400' : 'text-red-700');
                     
-                    jaarHtml += `<div class="bg-stone-50 p-3 rounded border"><h4 class="font-bold border-b pb-1 mb-2 flex justify-between"><span>${jaar}</span><span class="${jBalansKleur}">Balans: €${jBalans.toFixed(2)}</span></h4>`;
+                    jaarHtml += `<div class="bg-stone-50 p-3 rounded border"><h4 class="font-bold border-b pb-1 mb-2 flex justify-between"><span>${safeText(jaar)}</span><span class="${jBalansKleur}">Balans: €${jBalans.toFixed(2)}</span></h4>`;
                     for(let cat in jaarStats[jaar]){
                         const item = jaarStats[jaar][cat];
                         const kleur = item.type === 'Inkomst' ? (isDark ? 'text-green-400' : 'text-green-600') : (isDark ? 'text-red-400' : 'text-red-600');
-                        jaarHtml += `<div class="flex justify-between text-sm"><span>${cat}</span><span class="font-bold ${kleur}">€${item.totaal.toFixed(2)}</span></div>`;
+                        jaarHtml += `<div class="flex justify-between text-sm"><span>${safeText(cat)}</span><span class="font-bold ${kleur}">€${item.totaal.toFixed(2)}</span></div>`;
                     }
                     jaarHtml += `</div>`;
                 });
@@ -331,7 +347,7 @@
             // Logs renderen
             const logsDiv = document.getElementById('actieLijst');
             if(window.state.logs.length === 0) logsDiv.innerHTML = "<li class='text-stone-400 italic'>Nog geen acties uitgevoerd.</li>";
-            else logsDiv.innerHTML = window.state.logs.map(l => `<li><span class="text-stone-500 font-semibold">[${l.tijd}]</span> ${l.bericht}</li>`).join('');
+            else logsDiv.innerHTML = window.state.logs.map(l => `<li><span class="text-stone-500 font-semibold">[${safeText(l.tijd)}]</span> ${safeText(l.bericht)}</li>`).join('');
 
             // Chart Renderen
             const ctx = document.getElementById('eiGrafiek').getContext('2d');
@@ -361,9 +377,99 @@
             document.getElementById('finDatum').valueAsDate = new Date();
             window.renderAll();
         }, 100);
+
+        // Firebase Auth gates the UI. Database access is enforced separately by UID-specific server rules.
+        const auth = getAuth(app);
+        const permittedUid = "k0GjbQmgY3UUXm5ym3ZYXNaXauO2";
+        const loginAlias = {"username":"kippenmanager","email":"kippenmanager@login.apps-26402.invalid"};
+        const gate = document.getElementById('secure-login');
+        const appView = document.getElementById('secure-app');
+        const loginForm = document.getElementById('secure-form');
+        const loginButton = document.getElementById('secure-login-button');
+        const status = document.getElementById('secure-status');
+        const otherUser = document.getElementById('secure-other-user');
+        const retryButton = document.getElementById('secure-retry');
+        let dataReady = false, startedUid = null, unsubscribers = [];
+        const loadedPaths = new Set();
+        function stopData() {
+            dataReady = false;
+            for (const unsubscribe of unsubscribers.splice(0)) unsubscribe();
+            loadedPaths.clear();
+            appView.hidden = true; appView.inert = true;
+        }
+        function showGate(message, canLogin, canRetry = false) {
+            appView.hidden = true; appView.inert = true;
+            gate.hidden = false; status.textContent = message;
+            loginForm.hidden = !canLogin;
+            otherUser.hidden = canLogin || !auth.currentUser;
+            retryButton.hidden = !canRetry;
+        }
+        function watchSecure(path, callback) {
+            const unsubscribe = onValue(path, snapshot => {
+                if (auth.currentUser?.uid !== permittedUid || startedUid !== permittedUid) return;
+                try {
+                    callback(snapshot);
+                    loadedPaths.add(path.toString());
+                    if (loadedPaths.size === 1 && !dataReady) {
+                        dataReady = true; gate.hidden = true;
+                        appView.hidden = false; appView.inert = false;
+                        window.renderAll();
+                    }
+                } catch (error) {
+                    console.error('Gegevens laden mislukt', error);
+                    stopData(); startedUid = null;
+                    showGate('De gegevens konden niet veilig geladen worden. Probeer opnieuw.', false, true);
+                }
+            }, error => {
+                console.error('Databasetoegang geweigerd', error);
+                stopData(); startedUid = null;
+                showGate('Geen toegang tot de gegevens, of de verbinding is onderbroken.', false, true);
+            });
+            unsubscribers.push(unsubscribe);
+        }
+        async function leave() {
+            stopData(); showGate('Afmelden…', false);
+            try { await signOut(auth); location.reload(); }
+            catch { showGate('Afmelden is niet gelukt. Probeer opnieuw.', false, true); }
+        }
+        document.getElementById('secure-logout').addEventListener('click', leave);
+        otherUser.addEventListener('click', leave);
+        retryButton.addEventListener('click', () => location.reload());
+        loginForm.addEventListener('submit', async event => {
+            event.preventDefault(); loginButton.disabled = true;
+            status.textContent = 'Aanmelden…';
+            const entered = document.getElementById('secure-email').value.trim();
+            const email = entered.includes('@') ? entered : entered.toLowerCase() === loginAlias.username ? loginAlias.email : '';
+            const passwordField = document.getElementById('secure-password');
+            try {
+                if (!email) throw new Error('invalid-login');
+                await signInWithEmailAndPassword(auth, email, passwordField.value);
+            } catch {
+                status.textContent = 'Aanmelden is niet gelukt. Controleer je gebruikersnaam en wachtwoord.';
+            } finally { passwordField.value = ''; loginButton.disabled = false; }
+        });
+        onAuthStateChanged(auth, user => {
+            if (startedUid && user?.uid !== startedUid) {
+                stopData(); location.reload(); return;
+            }
+            if (!user) { showGate('Meld je aan om verder te gaan.', true); return; }
+            if (user.uid !== permittedUid) { showGate('Dit account heeft geen toegang tot deze app.', false); return; }
+            if (startedUid) return;
+            startedUid = user.uid; showGate('Gegevens laden…', false);
+            startData();
+        }, () => showGate('Aanmelding controleren is niet gelukt. Probeer opnieuw.', false, true));
     </script>
 </head>
 <body class="p-4 md:p-8 max-w-5xl mx-auto pb-32">
+<style>[hidden]{display:none!important}.auth-box{max-width:420px;margin:6vh auto;padding:24px;border-radius:12px;border:1px solid #d1d5db;background:#fff;color:#1f2937}.auth-box h1{font-size:1.55rem;margin:0 0 16px}.auth-box label{display:block;font-weight:600;margin:12px 0 5px}.auth-box input{width:100%;padding:12px;box-sizing:border-box;border:1px solid #cbd5e1;border-radius:7px}.auth-box button,#secure-logout{padding:10px 14px;border:0;border-radius:7px;background:#4d7c0f;color:#fff;font-weight:700;cursor:pointer}.auth-box button{width:100%;margin-top:16px}.auth-box button:disabled{opacity:.55}.auth-box p{min-height:1.5em;margin:10px 0 0}.dark .auth-box{background:#292524;color:#f5f5f4}.dark .auth-box input{background:#44403c;color:#fff}</style>
+<section class="auth-box" id="secure-login" aria-labelledby="secure-title"><h1 id="secure-title">The Lodge Kippenmanager</h1>
+<form id="secure-form" hidden><label for="secure-email">Gebruikersnaam of e-mailadres</label><input id="secure-email" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+<label for="secure-password">Wachtwoord</label><input id="secure-password" type="password" autocomplete="current-password" required>
+<button id="secure-login-button" type="submit">Aanmelden</button></form>
+<p id="secure-status" role="status" aria-live="polite">Aanmelding controleren…</p>
+<button id="secure-retry" type="button" hidden>Opnieuw proberen</button><button id="secure-other-user" type="button" hidden>Afmelden</button>
+<noscript>Schakel JavaScript in om aan te melden.</noscript></section>
+<div id="secure-app" hidden inert><div style="text-align:right;margin-bottom:12px"><button type="button" id="secure-logout">Afmelden</button></div>
 
     <div class="flex justify-between items-center mb-8">
         <h1 class="text-3xl font-bold text-lime-800">🏡 'The Lodge' Kippenmanager</h1>
@@ -457,5 +563,7 @@
         </div>
     </div>
 
+</div>
 </body>
 </html>
+
